@@ -144,11 +144,12 @@ async function googleCallback(req,res){
   claims=await verifyGoogleToken(tokenData.id_token,saved.nonce,env.GOOGLE_CLIENT_ID);
  }catch(e){if(e.status)throw e;return googleError(req,res,'GOOGLE_TOKEN_EXCHANGE_FAILED');}
  const email=String(claims.email).trim().toLowerCase(),sub=String(claims.sub);
+ const authoritative=email.endsWith('@gmail.com')||(typeof claims.hd==='string'&&claims.hd.trim().toLowerCase()===email.split('@')[1]);
  let user=(await store.list('users',{googleSub:sub,guest:false}))[0];
  if(!user){
   const existing=(await store.list('users',{email,guest:false}))[0];
   if(existing)fail(409,existing.googleSub&&existing.googleSub!==sub?'GOOGLE_ACCOUNT_CONFLICT':'GOOGLE_LINK_REQUIRES_PASSWORD');
-  user={id:randomUUID(),email,name:String(claims.name||email.split('@')[0]).slice(0,80),googleSub:sub,emailVerified:true,guest:false,settings:{},created:Date.now()};
+  user={id:randomUUID(),email,name:String(claims.name||email.split('@')[0]).slice(0,80),googleSub:sub,emailVerified:authoritative,guest:false,settings:{},created:Date.now()};
   try{await store.insert('users',user);}catch(e){
    user=(await store.list('users',{googleSub:sub,guest:false}))[0];
    if(!user){
