@@ -68,8 +68,8 @@ async function setup(){
   return {state,cookie:'__Host-sat_google_state='+match[1],stateId:hash(state)};
  };
  const callback=async(flow,email='new-user@gmail.com',sub='google-sub-1')=>{
-  const row=JSON.parse((await db.prepare("SELECT body FROM documents WHERE collection='oauth_states' AND id=?").bind(flow.stateId).first()).body);
-  claims={iss:'https://accounts.google.com',aud:CLIENT_ID,azp:CLIENT_ID,sub,email,email_verified:true,nonce:row.nonce,iat:Math.floor(Date.now()/1000),exp:Math.floor(Date.now()/1000)+3600,name:'Test User'};
+  const saved=await db.prepare("SELECT body FROM documents WHERE collection='oauth_states' AND id=?").bind(flow.stateId).first();
+  if(saved){const row=JSON.parse(saved.body);claims={iss:'https://accounts.google.com',aud:CLIENT_ID,azp:CLIENT_ID,sub,email,email_verified:true,nonce:row.nonce,iat:Math.floor(Date.now()/1000),exp:Math.floor(Date.now()/1000)+3600,name:'Test User'};}
   return request('/auth/google/callback?code=mock-google-code&state='+encodeURIComponent(flow.state), 'GET',undefined,flow.cookie);
  };
  return {mf,db,request,start,callback,get tokenRequests(){return tokenRequests;}};
