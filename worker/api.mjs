@@ -111,8 +111,8 @@ async function googleStart(req,res){
 async function googleCallback(req,res){
  const url=new URL(req.request.url),state=url.searchParams.get('state'),code=url.searchParams.get('code');
  if(!state||!code)fail(400,'GOOGLE_AUTH_CANCELLED');
- const stateId=hash(state),saved=await store.get('oauth_states',stateId);
- if(!saved||saved.expires<Date.now())fail(400,'GOOGLE_STATE_INVALID');
+ const stateId=hash(state),claimId=randomUUID(),saved=await store.change('oauth_states',stateId,current=>current.claimId?current:{...current,claimId});
+ if(!saved||saved.claimId!==claimId||saved.expires<Date.now())fail(400,'GOOGLE_STATE_INVALID');
  await store.remove('oauth_states',stateId);
  const form=new URLSearchParams({code,client_id:env.GOOGLE_CLIENT_ID,client_secret:env.GOOGLE_CLIENT_SECRET,redirect_uri:googleRedirectUri(req.request,env),grant_type:'authorization_code',code_verifier:saved.verifier});
  const tokenResponse=await fetch('https://oauth2.googleapis.com/token',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:form});
