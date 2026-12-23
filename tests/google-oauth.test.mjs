@@ -137,7 +137,7 @@ test('Google OAuth cancellation returns a safe redirect and clears state cookie'
   const response=await app.request('/auth/google/callback?error=access_denied&state='+encodeURIComponent(flow.state),'GET',undefined,flow.cookie);
   assert.equal(response.status,302);
   assert.match(response.headers.get('Location'),/GOOGLE_AUTH_CANCELLED/);
-  assert.match(response.headers.get('Set-Cookie')||'','__Host-sat_google_state=;');
+  assert.ok((response.headers.get('Set-Cookie')||'').includes('__Host-sat_google_state=;'),'state cookie must be cleared on cancellation');
   assert.equal(app.tokenRequests,0);
  }finally{await app.mf.dispose();}
 });
