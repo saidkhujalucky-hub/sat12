@@ -21,7 +21,7 @@ export function accountService(store,env={}) {
   if(!mailReady)fail(503,'MAIL_NOT_CONFIGURED');
   const normalized=String(email||'').trim().toLowerCase();
   const user=(await store.list('users',{email:normalized,guest:false}))[0];
-  if(!user)return {ok:true};
+  if(!user||kind==='reset'&&user.googleSub&&!user.emailVerified)return {ok:true};
   const token=randomBytes(32).toString('hex'),key=kind==='verify'?'verifyToken':'resetToken';
   await store.change('users',user.id,u=>({...u,[key]:{hash:hash(token),expires:Date.now()+1800000}}));
   try {await send(user.email,kind,token);}catch(e){await store.change('users',user.id,u=>u[key]?.hash===hash(token)?{...u,[key]:null}:u);throw e;}
