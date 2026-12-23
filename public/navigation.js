@@ -9,6 +9,8 @@ GOOGLE_LOGIN_NOT_CONFIGURED:['Вход через Google пока не наст�
  GOOGLE_ACCOUNT_CONFLICT:['К этому аккаунту уже привязан другой Google-аккаунт.','Bu akkauntga boshqa Google akkaunti ulangan.','A different Google account is already linked.'],
  GOOGLE_STATE_INVALID:['Сессия Google устарела или открыта в другом браузере. Начни вход заново.','Google sessiyasi eskirgan yoki boshqa brauzerda ochilgan. Qayta urinib ko‘ring.','The Google sign-in session expired or belongs to another browser. Start again.'],
  GOOGLE_AUTH_CANCELLED:['Вход через Google отменён.','Google orqali kirish bekor qilindi.','Google sign-in was cancelled.'],
+ GOOGLE_TOKEN_INVALID:['Google не смог подтвердить вход. Начни заново.','Google kirishni tasdiqlay olmadi. Qayta urinib ko‘ring.','Google could not verify the sign-in. Please start again.'],
+ GOOGLE_KEYS_UNAVAILABLE:['Проверка Google временно недоступна. Попробуй позже.','Google tekshiruvi vaqtincha ishlamayapti. Keyinroq urinib ko‘ring.','Google verification is temporarily unavailable. Try again later.'],
  GOOGLE_TOKEN_EXCHANGE_FAILED:['Не удалось завершить вход через Google. Попробуй ещё раз.','Google orqali kirishni yakunlab bo‘lmadi. Qayta urinib ko‘ring.','Could not complete Google sign-in. Please try again.'],
  GOOGLE_CODE_INVALID:['Ссылка входа недействительна. Начни вход заново.','Kirish havolasi yaroqsiz. Qayta urinib ko‘ring.','The sign-in link is invalid. Start again.'],
  GOOGLE_CODE_EXPIRED:['Ссылка входа истекла. Начни вход заново.','Kirish havolasi muddati tugadi. Qayta urinib ko‘ring.','The sign-in link expired. Start again.'],
