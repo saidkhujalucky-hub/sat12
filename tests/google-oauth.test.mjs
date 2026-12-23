@@ -141,3 +141,21 @@ test('Google OAuth cancellation returns a safe redirect and clears state cookie'
   assert.equal(app.tokenRequests,0);
  }finally{await app.mf.dispose();}
 });
+
+test('Google OAuth never auto-links an existing password account by matching email',async()=>{
+ const app=await setup();
+ try{
+  const email='already-registered@example.test';
+  const registration=await app.request('/auth/register','POST',{email,name:'Existing Learner',password:'correct-password-123'});
+  assert.equal(registration.status,201);
+  const flow=await app.start();
+  const response=await app.callback(flow,email,'attacker-controlled-google-sub');
+  assert.equal(response.status,302);
+  assert.match(response.headers.get('Location'),/GOOGLE_LINK_REQUIRES_PASSWORD/);
+  const user=await app.db.prepare("SELECT body FROM documents WHERE collection='users' AND id=?").bind(registration.body.user.id).first();
+  const saved=JSON.parse(user.body);
+  assert.equal(saved.googleSub,undefined);
+  const login=await app.request('/auth/login','POST',{email,password:'correct-password-123'});
+  assert.equal(login.status,200);
+ }finally{await app.mf.dispose();}
+});
