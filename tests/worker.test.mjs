@@ -12,6 +12,7 @@ test('Cloudflare runtime: D1 init, duplicate email, training, exam protection, r
  const request=async(path,method='GET',data,token='')=>{const r=await mf.dispatchFetch('https://sat.test/api'+path,{method,headers:{'Content-Type':'application/json','CF-Connecting-IP':'127.0.0.1',...(token?{Authorization:'Bearer '+token}:{})},body:data===undefined?undefined:JSON.stringify(data)});const text=await r.text();let value;try{value=JSON.parse(text);}catch{throw Error(path+": "+text);}return {status:r.status,data:value};};
  try{
   assert.equal((await request('/health')).data.database,'d1');
+  const googleStart=await request('/auth/google');assert.equal(googleStart.status,503);assert.equal(googleStart.data.error,'GOOGLE_LOGIN_NOT_CONFIGURED');
   const registration={email:'learner@example.test',name:'Learner',password:'correct-password-123'};
   const r=await request('/auth/register','POST',registration);assert.equal(r.status,201,JSON.stringify(r.data));const token=r.data.token;
   assert.equal((await request('/auth/register','POST',registration)).status,409);
