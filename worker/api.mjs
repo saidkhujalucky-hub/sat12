@@ -77,6 +77,17 @@ async function drillView(row){
 
 
 function googleRedirectUri(request,env){return env.GOOGLE_REDIRECT_URI||new URL('/api/auth/google/callback',request.url).toString();}
+function cookieValue(request,name){
+ const raw=request.headers.get('Cookie')||'';
+ for(const part of raw.split(';')){const i=part.indexOf('=');if(i<0)continue;if(part.slice(0,i).trim()===name)return part.slice(i+1).trim();}
+ return '';
+}
+function setCookie(res,value){(res.cookies||= []).push(value);}
+function clearCookie(res,name){setCookie(res,name+'=; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0');}
+function googleError(req,res,code){
+ const target=new URL('/hub.html',req.request.url);target.searchParams.set('google_error',code);target.hash='login';
+ res.status=302;res.headers.Location=target.toString();res.headers['Cache-Control']='no-store';
+}
 function b64urlBytes(value){
  const normalized=value.replace(/-/g,'+').replace(/_/g,'/'),padded=normalized+'='.repeat((4-normalized.length%4)%4);
  return Uint8Array.from(atob(padded),c=>c.charCodeAt(0));
@@ -85,7 +96,8 @@ function decodeJwtPart(value){return JSON.parse(new TextDecoder().decode(b64urlB
 async function verifyGoogleToken(token,nonce,clientId){
  const parts=String(token||'').split('.');
  if(parts.length!==3)fail(401,'GOOGLE_TOKEN_INVALID');
- const header=decodeJwtPart(parts[0]),claims=decodeJwtPart(parts[1]);
+ let header,claims;
+ try{header=decodeJwtPart(parts[0]);claims=decodeJwtPart(parts[1]);}catch{fail(401,'GOOGLE_TOKEN_INVALID');}
  if(header.alg!=='RS256'||!header.kid)fail(401,'GOOGLE_TOKEN_INVALID');
  const keyResponse=await fetch('https://www.googleapis.com/oauth2/v3/certs',{cf:{cacheTtl:300,cacheEverything:true}});
  if(!keyResponse.ok)fail(502,'GOOGLE_KEYS_UNAVAILABLE');
@@ -94,56 +106,74 @@ async function verifyGoogleToken(token,nonce,clientId){
  const key=await crypto.subtle.importKey('jwk',jwk,{name:'RSASSA-PKCS1-v1_5',hash:'SHA-256'},false,['verify']);
  const valid=await crypto.subtle.verify('RSASSA-PKCS1-v1_5',key,b64urlBytes(parts[2]),new TextEncoder().encode(parts[0]+'.'+parts[1]));
  const audience=Array.isArray(claims.aud)?claims.aud.includes(clientId):claims.aud===clientId;
- if(!valid||!['accounts.google.com','https://accounts.google.com'].includes(claims.iss)||!audience||
+ const azpOk=!Array.isArray(claims.aud)||claims.aud.length===1||claims.azp===clientId;
+ const now=Date.now()/1000;
+ if(!valid||!['accounts.google.com','https://accounts.google.com'].includes(claims.iss)||!audience||!azpOk||
     !claims.sub||!claims.email||claims.email_verified!==true||claims.nonce!==nonce||
-    !Number.isFinite(claims.exp)||claims.exp<=Date.now()/1000)fail(401,'GOOGLE_TOKEN_INVALID');
+    !Number.isFinite(claims.exp)||claims.exp<=now||!Number.isFinite(claims.iat)||claims.iat>now+300)fail(401,'GOOGLE_TOKEN_INVALID');
  return claims;
 }
 async function googleStart(req,res){
+ limit('google-start:'+req.ip,10,600000);
  if(!env.GOOGLE_CLIENT_ID||!env.GOOGLE_CLIENT_SECRET)fail(503,'GOOGLE_LOGIN_NOT_CONFIGURED');
  const state=randomBytes(32).toString('hex'),nonce=randomBytes(32).toString('hex'),verifier=randomBytes(32).toString('base64url');
  const challenge=createHash('sha256').update(verifier).digest('base64url');
+ await store.pruneOAuth?.(Date.now());
  await store.insert('oauth_states',{id:hash(state),nonce,verifier,expires:Date.now()+600000});
  const target=new URL('https://accounts.google.com/o/oauth2/v2/auth');
  for(const [k,v] of Object.entries({client_id:env.GOOGLE_CLIENT_ID,redirect_uri:googleRedirectUri(req.request,env),response_type:'code',scope:'openid email profile',state,nonce,code_challenge:challenge,code_challenge_method:'S256',prompt:'select_account'}))target.searchParams.set(k,v);
+ setCookie(res,'__Host-sat_google_state='+state+'; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=600');
  res.status=302;res.headers.Location=target.toString();res.headers['Cache-Control']='no-store';
 }
 async function googleCallback(req,res){
  const url=new URL(req.request.url),state=url.searchParams.get('state'),code=url.searchParams.get('code');
- if(!state||!code)fail(400,'GOOGLE_AUTH_CANCELLED');
+ const browserState=cookieValue(req.request,'__Host-sat_google_state');
+ clearCookie(res,'__Host-sat_google_state');
+ if(url.searchParams.has('error'))return googleError(req,res,'GOOGLE_AUTH_CANCELLED');
+ if(!state||!code)return googleError(req,res,'GOOGLE_AUTH_CANCELLED');
+ if(!browserState||browserState!==state)return googleError(req,res,'GOOGLE_STATE_INVALID');
  const stateId=hash(state),claimId=randomUUID(),saved=await store.change('oauth_states',stateId,current=>current.claimId?current:{...current,claimId});
  if(!saved||saved.claimId!==claimId||saved.expires<Date.now())fail(400,'GOOGLE_STATE_INVALID');
  await store.remove('oauth_states',stateId);
  const form=new URLSearchParams({code,client_id:env.GOOGLE_CLIENT_ID,client_secret:env.GOOGLE_CLIENT_SECRET,redirect_uri:googleRedirectUri(req.request,env),grant_type:'authorization_code',code_verifier:saved.verifier});
- const tokenResponse=await fetch('https://oauth2.googleapis.com/token',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:form});
- if(!tokenResponse.ok)fail(401,'GOOGLE_TOKEN_EXCHANGE_FAILED');
- const tokenData=await tokenResponse.json(),claims=await verifyGoogleToken(tokenData.id_token,saved.nonce,env.GOOGLE_CLIENT_ID);
- const email=String(claims.email).trim().toLowerCase();
- let user=(await store.list('users',{googleSub:String(claims.sub),guest:false}))[0];
+ let tokenResponse,tokenData,claims;
+ try{
+  tokenResponse=await fetch('https://oauth2.googleapis.com/token',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:form,signal:AbortSignal.timeout(12000)});
+  if(!tokenResponse.ok)return googleError(req,res,'GOOGLE_TOKEN_EXCHANGE_FAILED');
+  tokenData=await tokenResponse.json();
+  claims=await verifyGoogleToken(tokenData.id_token,saved.nonce,env.GOOGLE_CLIENT_ID);
+ }catch(e){if(e.status)throw e;return googleError(req,res,'GOOGLE_TOKEN_EXCHANGE_FAILED');}
+ const email=String(claims.email).trim().toLowerCase(),sub=String(claims.sub);
+ let user=(await store.list('users',{googleSub:sub,guest:false}))[0];
  if(!user){
   const existing=(await store.list('users',{email,guest:false}))[0];
-  if(existing){
-   if(existing.googleSub&&existing.googleSub!==String(claims.sub))fail(409,'GOOGLE_ACCOUNT_CONFLICT');
-   user=await store.change('users',existing.id,current=>({...current,googleSub:String(claims.sub),emailVerified:true,name:current.name||String(claims.name||email).slice(0,80)}));
-  }else{
-   user={id:randomUUID(),email,name:String(claims.name||email.split('@')[0]).slice(0,80),googleSub:String(claims.sub),emailVerified:true,guest:false,settings:{},created:Date.now()};
-   try{await store.insert('users',user);}catch(e){
-    user=(await store.list('users',{googleSub:String(claims.sub),guest:false}))[0];
-    if(!user)throw e;
+  if(existing)fail(409,existing.googleSub&&existing.googleSub!==sub?'GOOGLE_ACCOUNT_CONFLICT':'GOOGLE_LINK_REQUIRES_PASSWORD');
+  user={id:randomUUID(),email,name:String(claims.name||email.split('@')[0]).slice(0,80),googleSub:sub,emailVerified:true,guest:false,settings:{},created:Date.now()};
+  try{await store.insert('users',user);}catch(e){
+   user=(await store.list('users',{googleSub:sub,guest:false}))[0];
+   if(!user){
+    const collision=(await store.list('users',{email,guest:false}))[0];
+    if(collision)fail(409,'GOOGLE_LINK_REQUIRES_PASSWORD');
+    throw e;
    }
   }
  }
  const exchangeCode=randomBytes(32).toString('hex');
- await store.insert('oauth_codes',{id:hash(exchangeCode),userId:user.id,expires:Date.now()+120000});
- const destination=new URL('/hub.html',req.request.url);destination.searchParams.set('google_code',exchangeCode);destination.hash='login';
+ await store.insert('oauth_codes',{id:hash(exchangeCode),userId:user.id,authVersion:user.authVersion||0,expires:Date.now()+120000});
+ setCookie(res,'__Host-sat_google_code='+exchangeCode+'; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=120');
+ const destination=new URL('/hub.html',req.request.url);destination.searchParams.set('google_success','1');destination.hash='login';
  res.status=302;res.headers.Location=destination.toString();res.headers['Cache-Control']='no-store';
 }
-async function googleExchange(d,res){
- if(typeof d.code!=='string'||d.code.length!==64)fail(400,'GOOGLE_CODE_INVALID');
- const id=hash(d.code),claimId=randomUUID(),row=await store.change('oauth_codes',id,current=>current.claimId?current:{...current,claimId});
- if(!row||row.claimId!==claimId||row.expires<Date.now())fail(401,'GOOGLE_CODE_EXPIRED');
+async function googleExchange(req,res){
+ const code=cookieValue(req.request,'__Host-sat_google_code');
+ clearCookie(res,'__Host-sat_google_code');
+ if(!code||!/^[a-f0-9]{64}$/.test(code))fail(400,'GOOGLE_CODE_INVALID');
+ const origin=req.headers.origin;
+ if(origin&&origin!==new URL(req.request.url).origin)fail(403,'GOOGLE_ORIGIN_INVALID');
+ const id=hash(code),claimId=randomUUID(),row=await store.change('oauth_codes',id,current=>current.claimId?current:{...current,claimId});
+ if(!row||row.claimId!==claimId||row.expires<Date.now())fail(400,'GOOGLE_CODE_EXPIRED');
  await store.remove('oauth_codes',id);
- const user=await store.get('users',row.userId);if(!user||user.guest)fail(401,'GOOGLE_USER_NOT_FOUND');
+ const user=await store.get('users',row.userId);if(!user||user.guest||((user.authVersion||0)!==(row.authVersion||0)))fail(400,'GOOGLE_CODE_EXPIRED');
  return json(res,200,await session(user));
 }
 
@@ -153,7 +183,7 @@ async function api(req,res,path){
   if(path==='/features'&&method==='GET')return json(res,200,{lessonCount:lessons.length,email:accounts.mailReady,translation:!!env.AI});
   if(path==='/auth/google'&&method==='GET')return googleStart(req,res);
   if(path==='/auth/google/callback'&&method==='GET')return googleCallback(req,res);
-  if(path==='/auth/google/exchange'&&method==='POST')return googleExchange(d,res);
+  if(path==='/auth/google/exchange'&&method==='POST')return googleExchange(req,res);
   if(['/auth/forgot','/auth/reset','/auth/verify'].includes(path)&&method==='POST'){
     limit('recovery:'+req.ip,10);
     if(path==='/auth/forgot')return json(res,200,await accounts.start(d.email,'reset'));
@@ -311,7 +341,9 @@ export async function handle(request,env){
  const req={request,method:request.method,headers:{authorization:request.headers.get('Authorization')||'',origin:request.headers.get('Origin')||''},ip:request.headers.get('CF-Connecting-IP')||'unknown'};
  const res={status:200,headers:{'X-Content-Type-Options':'nosniff','X-Frame-Options':'DENY'},data:null};
  try {await api(req,res,path);}catch(e){if(!e.status)console.error(e);json(res,e.status||500,{error:e.status?e.message:'SERVER_ERROR'});}
- if(res.status>=300&&res.status<400&&res.headers.Location)return new Response(null,{status:res.status,headers:{...res.headers,...cors(request,env)}});
- return new Response(JSON.stringify(res.data),{status:res.status,headers:{...res.headers,...cors(request,env)}});
+ const headers=new Headers({...res.headers,...cors(request,env)});
+ for(const value of res.cookies||[])headers.append('Set-Cookie',value);
+ if(res.status>=300&&res.status<400&&res.headers.Location)return new Response(null,{status:res.status,headers});
+ return new Response(JSON.stringify(res.data),{status:res.status,headers});
 }
 
