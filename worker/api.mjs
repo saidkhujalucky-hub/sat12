@@ -99,7 +99,7 @@ async function verifyGoogleToken(token,nonce,clientId){
  let header,claims;
  try{header=decodeJwtPart(parts[0]);claims=decodeJwtPart(parts[1]);}catch{fail(401,'GOOGLE_TOKEN_INVALID');}
  if(header.alg!=='RS256'||!header.kid)fail(401,'GOOGLE_TOKEN_INVALID');
- const keyResponse=await fetch('https://www.googleapis.com/oauth2/v3/certs',{cf:{cacheTtl:300,cacheEverything:true}});
+ const keyResponse=await fetch('https://www.googleapis.com/oauth2/v3/certs',{cf:{cacheTtl:300,cacheEverything:true},signal:AbortSignal.timeout(10000)});
  if(!keyResponse.ok)fail(502,'GOOGLE_KEYS_UNAVAILABLE');
  const keys=(await keyResponse.json()).keys||[],jwk=keys.find(k=>k.kid===header.kid&&k.kty==='RSA');
  if(!jwk)fail(401,'GOOGLE_TOKEN_INVALID');
@@ -182,7 +182,12 @@ async function api(req,res,path){
   const accounts=accountService(store,env),translator=translationService(store,env);
   if(path==='/features'&&method==='GET')return json(res,200,{lessonCount:lessons.length,email:accounts.mailReady,translation:!!env.AI});
   if(path==='/auth/google'&&method==='GET')return googleStart(req,res);
-  if(path==='/auth/google/callback'&&method==='GET')return googleCallback(req,res);
+  if(path==='/auth/google/callback'&&method==='GET'){
+    try{return await googleCallback(req,res);}catch(e){
+      const safe=['GOOGLE_LINK_REQUIRES_PASSWORD','GOOGLE_ACCOUNT_CONFLICT','GOOGLE_TOKEN_INVALID','GOOGLE_KEYS_UNAVAILABLE','GOOGLE_TOKEN_EXCHANGE_FAILED','GOOGLE_STATE_INVALID','GOOGLE_AUTH_CANCELLED'];
+      return googleError(req,res,safe.includes(e.message)?e.message:'GOOGLE_TOKEN_EXCHANGE_FAILED');
+    }
+  }
   if(path==='/auth/google/exchange'&&method==='POST')return googleExchange(req,res);
   if(['/auth/forgot','/auth/reset','/auth/verify'].includes(path)&&method==='POST'){
     limit('recovery:'+req.ip,10);
